@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: subtitle-extractor-pro
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    autoDeploy: true
+    healthCheckPath: /healthz
+    envVars:
+      - key: WHISPER_MODEL
+        value: small
+      - key: WHISPER_DEVICE
+        value: cpu
+      - key: WHISPER_COMPUTE_TYPE
+        value: int8
+      - key: MAX_WORKERS
+        value: 2
+      - key: MAX_CONTENT_LENGTH_MB
+        value: 2048
+      - key: GUNICORN_THREADS
+        value: 8
+      - key: GUNICORN_TIMEOUT
+        value: 1800
+      - key: HF_TOKEN
+        sync: false

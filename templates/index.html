@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <main class="shell">
+    <section class="hero card">
+      <div class="hero-copy">
+        <span class="eyebrow">실배포용 버전</span>
+        <h1>{{ title }}</h1>
+        <p>
+          드래그앤드롭 업로드, Whisper 전사, 번역, 화자 분리, 단어 타임스탬프, SMPTE 스타일 TC 스크립트까지
+          한 번에 처리하는 웹앱입니다.
+        </p>
+        <div class="badges">
+          <span>Whisper: {{ model_name }}</span>
+          <span>Output: SRT · VTT · CSV · JSON</span>
+          <span>TC Script Ready</span>
+        </div>
+      </div>
+      <div class="hero-note">
+        <strong>배포 메모</strong>
+        <ul>
+          <li>기본 전사/번역은 즉시 사용 가능</li>
+          <li>화자 분리는 HF_TOKEN 환경변수 필요</li>
+          <li>타임코드는 FPS + 시작 TC 기준으로 생성</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="workspace">
+      <div class="card form-card">
+        <form id="uploadForm">
+          <div id="dropzone" class="dropzone" tabindex="0">
+            <input type="file" id="videoInput" name="video" accept="video/*,audio/*" hidden>
+            <div class="drop-inner">
+              <div class="drop-icon">⬆</div>
+              <div class="drop-title">파일을 여기로 드래그하거나 클릭해서 업로드</div>
+              <div class="drop-sub">MP4, MOV, MKV, AVI, MP3, WAV 등</div>
+              <div id="selectedFile" class="selected-file">선택된 파일 없음</div>
+            </div>
+          </div>
+
+          <div class="grid two">
+            <label>
+              <span>원본 언어</span>
+              <select name="source_language">
+                <option value="auto">자동 감지</option>
+                <option value="ko">한국어</option>
+                <option value="en">영어</option>
+                <option value="ja">일본어</option>
+                <option value="zh">중국어</option>
+              </select>
+            </label>
+            <label>
+              <span>번역 언어</span>
+              <select name="translation_target" id="translationTarget">
+                <option value="none">번역 안 함</option>
+                <option value="ko">한국어</option>
+                <option value="en">영어</option>
+                <option value="ja">일본어</option>
+                <option value="zh-CN">중국어 간체</option>
+                <option value="zh-TW">중국어 번체</option>
+                <option value="es">스페인어</option>
+                <option value="fr">프랑스어</option>
+                <option value="de">독일어</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="grid three">
+            <label>
+              <span>FPS</span>
+              <input type="text" name="fps" value="30">
+            </label>
+            <label>
+              <span>시작 TC</span>
+              <input type="text" name="start_tc" value="00:00:00:00" placeholder="HH:MM:SS:FF">
+            </label>
+            <label>
+              <span>실행 모드</span>
+              <div class="stack">
+                <label class="check"><input type="checkbox" name="enable_diarization"> 화자 분리</label>
+                <label class="check"><input type="checkbox" name="bilingual_subtitles" checked> 번역 시 이중 자막</label>
+              </div>
+            </label>
+          </div>
+
+          <div class="actions">
+            <button type="submit" id="submitBtn">자막 추출 시작</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="card status-card">
+        <div class="status-head">
+          <h2>작업 상태</h2>
+          <span id="statusBadge" class="status-badge idle">대기</span>
+        </div>
+        <div class="progress-wrap">
+          <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
+          <div id="progressText" class="progress-text">0%</div>
+        </div>
+        <div id="statusStep" class="status-step">업로드 후 작업이 시작됩니다.</div>
+        <div id="errorBox" class="error-box hidden"></div>
+
+        <div id="resultBox" class="result-box hidden">
+          <div class="meta-grid">
+            <div><span>감지 언어</span><strong id="metaLanguage">-</strong></div>
+            <div><span>번역</span><strong id="metaTranslation">-</strong></div>
+            <div><span>FPS</span><strong id="metaFps">-</strong></div>
+            <div><span>시작 TC</span><strong id="metaTc">-</strong></div>
+          </div>
+          <h3>미리보기</h3>
+          <pre id="previewBox" class="preview-box"></pre>
+          <h3>다운로드</h3>
+          <div id="downloadList" class="download-list"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
