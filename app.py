@@ -43,7 +43,14 @@ ALLOWED_TRANSLATION_TARGETS = {
     "fr": "fr",
     "de": "de",
 }
-SOURCE_LANGUAGE_OPTIONS = {"": None, "auto": None, "ko": "ko", "en": "en", "ja": "ja", "zh": "zh"}
+SOURCE_LANGUAGE_OPTIONS = {
+    "": None,
+    "auto": None,
+    "ko": "ko",
+    "en": "en",
+    "ja": "ja",
+    "zh": "zh",
+}
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH_MB * 1024 * 1024
@@ -71,8 +78,12 @@ def get_diarization_pipeline():
     global _diarization_pipeline
     if _diarization_pipeline is not None:
         return _diarization_pipeline
+
     if not HF_TOKEN:
-        raise ProcessingError("화자 분리를 사용하려면 서버 환경변수 HF_TOKEN(Hugging Face access token)이 필요합니다.")
+        raise ProcessingError(
+            "화자 분리를 사용하려면 서버 환경변수 HF_TOKEN(Hugging Face access token)이 필요합니다."
+        )
+
     with _diarization_lock:
         if _diarization_pipeline is not None:
             return _diarization_pipeline
@@ -80,7 +91,11 @@ def get_diarization_pipeline():
             from pyannote.audio import Pipeline
         except Exception as exc:
             raise ProcessingError(f"pyannote.audio 로드 실패: {exc}") from exc
-        _diarization_pipeline = Pipeline.from_pretrained("pyannote/speaker-diarization-3.1", use_auth_token=HF_TOKEN)
+
+        _diarization_pipeline = Pipeline.from_pretrained(
+            "pyannote/speaker-diarization-3.1",
+            use_auth_token=HF_TOKEN,
+        )
         return _diarization_pipeline
 
 
@@ -140,37 +155,55 @@ def ensure_yt_dlp() -> None:
     cmd = [sys.executable, "-m", "yt_dlp", "--version"]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        raise ProcessingError("yt-dlp가 설치되어 있지 않습니다. requirements.txt에 yt-dlp를 추가하고 재배포하세요.")
+        raise ProcessingError(
+            "yt-dlp가 설치되어 있지 않습니다. requirements.txt에 yt-dlp를 추가하고 재배포하세요."
+        )
 
 
 def validate_youtube_url(url: str) -> bool:
     lowered = (url or "").strip().lower()
-    return lowered.startswith("https://www.youtube.com/") or lowered.startswith("https://youtube.com/") or lowered.startswith("https://youtu.be/")
+    return (
+        lowered.startswith("https://www.youtube.com/")
+        or lowered.startswith("https://youtube.com/")
+        or lowered.startswith("https://youtu.be/")
+    )
 
 
-def download_youtube_media(youtube_url: str, job_dir: Path) -> Tuple[Path, str]:
+def download_youtube_media(
+    youtube_url: str,
+    job_dir: Path,
+    cookies_path: Optional[Path] = None,
+) -> Tuple[Path, str]:
     ensure_yt_dlp()
     output_template = job_dir / "youtube_source.%(ext)s"
+
     cmd = [
         sys.executable,
         "-m",
         "yt_dlp",
         "--no-playlist",
+        "--js-runtimes",
+        "node",
         "-f",
         YTDLP_FORMAT,
         "--restrict-filenames",
         "-o",
         str(output_template),
     ]
-    if YTDLP_COOKIES_PATH:
+
+    if cookies_path and cookies_path.exists():
+        cmd.extend(["--cookies", str(cookies_path)])
+    elif YTDLP_COOKIES_PATH:
         cmd.extend(["--cookies", YTDLP_COOKIES_PATH])
+
     cmd.append(youtube_url)
 
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        stderr = (result.stderr or result.stdout or "")[:1200]
+        stderr = (result.stderr or result.stdout or "")[:1500]
         raise ProcessingError(
             "유튜브 다운로드 실패. 연령 제한/지역 제한/봇 차단 영상일 수 있습니다. "
+            "필요하면 cookies.txt를 함께 업로드해 보세요. "
             f"상세: {stderr}"
         )
 
@@ -194,6 +227,7 @@ def parse_fps(value: str) -> float:
         fps = float(value)
     except Exception as exc:
         raise ProcessingError("FPS 값이 올바르지 않습니다.") from exc
+
     if fps <= 0 or fps > 120:
         raise ProcessingError("FPS는 0보다 크고 120 이하여야 합니다.")
     return fps
@@ -203,15 +237,19 @@ def parse_start_tc(tc: str, fps: float) -> int:
     parts = tc.strip().replace(";", ":").split(":")
     if len(parts) != 4:
         raise ProcessingError("시작 타임코드는 HH:MM:SS:FF 형식이어야 합니다.")
+
     try:
         hh, mm, ss, ff = [int(part) for part in parts]
     except Exception as exc:
         raise ProcessingError("시작 타임코드 값이 올바르지 않습니다.") from exc
+
     if mm >= 60 or ss >= 60 or ff < 0:
         raise ProcessingError("시작 타임코드 값이 범위를 벗어났습니다.")
+
     fps_int = max(1, round(fps))
     if ff >= fps_int:
         raise ProcessingError(f"프레임 값 FF는 {fps_int - 1} 이하여야 합니다.")
+
     return ((hh * 3600) + (mm * 60) + ss) * fps_int + ff
 
 
@@ -246,22 +284,27 @@ def assign_speakers_to_segments(segments: List[Dict[str, Any]], audio_path: Path
     pipeline = get_diarization_pipeline()
     diarization = pipeline(str(audio_path))
     diarization_turns: List[Tuple[float, float, str]] = []
+
     for turn, _, speaker in diarization.itertracks(yield_label=True):
         diarization_turns.append((float(turn.start), float(turn.end), str(speaker)))
 
     speaker_map: Dict[str, str] = {}
     speaker_counter = 1
+
     for seg in segments:
         best_label = "SPEAKER_01"
         best_overlap = 0.0
+
         for start, end, label in diarization_turns:
             overlap = max(0.0, min(seg["end"], end) - max(seg["start"], start))
             if overlap > best_overlap:
                 best_overlap = overlap
                 best_label = label
+
         if best_label not in speaker_map:
             speaker_map[best_label] = f"SPK_{speaker_counter:02d}"
             speaker_counter += 1
+
         seg["speaker"] = speaker_map[best_label]
 
 
@@ -314,6 +357,7 @@ def subtitle_line(seg: Dict[str, Any], bilingual: bool) -> str:
     translated = seg.get("translation", "").strip()
     speaker = seg.get("speaker", "").strip()
     prefix = f"[{speaker}] " if speaker else ""
+
     if bilingual and translated:
         return f"{prefix}{source_text}\n{translated}"
     return f"{prefix}{translated or source_text}"
@@ -364,7 +408,12 @@ def write_translation_text(segments: List[Dict[str, Any]], path: Path) -> None:
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def write_timecoded_script(segments: List[Dict[str, Any]], path: Path, fps: float, start_tc_frames: int) -> None:
+def write_timecoded_script(
+    segments: List[Dict[str, Any]],
+    path: Path,
+    fps: float,
+    start_tc_frames: int,
+) -> None:
     blocks = []
     for seg in segments:
         start_tc = seconds_to_tc(seg["start"], fps, start_tc_frames)
@@ -373,17 +422,26 @@ def write_timecoded_script(segments: List[Dict[str, Any]], path: Path, fps: floa
         header = f"[{start_tc} - {end_tc}] {speaker}".strip()
         text = seg.get("text", "").strip()
         translated = seg.get("translation", "").strip()
+
         if translated:
             blocks.append(f"{header}\n{text}\n{translated}")
         else:
             blocks.append(f"{header}\n{text}")
+
     path.write_text("\n\n".join(blocks), encoding="utf-8")
 
 
-def write_csv_script(segments: List[Dict[str, Any]], path: Path, fps: float, start_tc_frames: int) -> None:
+def write_csv_script(
+    segments: List[Dict[str, Any]],
+    path: Path,
+    fps: float,
+    start_tc_frames: int,
+) -> None:
     with path.open("w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["index", "start_sec", "end_sec", "start_tc", "end_tc", "speaker", "text", "translation"])
+        writer.writerow(
+            ["index", "start_sec", "end_sec", "start_tc", "end_tc", "speaker", "text", "translation"]
+        )
         for seg in segments:
             writer.writerow(
                 [
@@ -419,7 +477,9 @@ def write_json_payload(
         },
         "segments": [],
     }
+
     start_tc_frames = parse_start_tc(start_tc, fps)
+
     for seg in segments:
         payload["segments"].append(
             {
@@ -434,6 +494,7 @@ def write_json_payload(
                 "words": seg.get("words", []),
             }
         )
+
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
@@ -456,7 +517,13 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
     try:
         if options["source_mode"] == "youtube":
             update_job(job_id, status="processing", progress=10, step="유튜브 오디오 다운로드 중")
-            media_path, downloaded_name = download_youtube_media(options["youtube_url"], job_dir)
+
+            cookies_path = Path(options["cookies_path"]) if options.get("cookies_path") else None
+            media_path, downloaded_name = download_youtube_media(
+                options["youtube_url"],
+                job_dir,
+                cookies_path=cookies_path,
+            )
             update_job(job_id, original_name=downloaded_name)
 
         update_job(job_id, status="processing", progress=28, step="오디오 추출 중")
@@ -474,6 +541,7 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
         )
         segments = build_segment_dicts(segments_iter)
         detected_language = str(getattr(info, "language", "") or "")
+
         if not segments:
             raise ProcessingError("음성을 인식하지 못했습니다.")
 
@@ -490,6 +558,7 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
 
         update_job(job_id, progress=90, step="결과 파일 생성 중")
         start_tc_frames = parse_start_tc(options["start_tc"], options["fps"])
+
         plain_text_path = job_dir / "transcript.txt"
         translated_text_path = job_dir / "translated_transcript.txt"
         timecoded_path = job_dir / "timecoded_script.txt"
@@ -502,6 +571,7 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
         write_plain_text(segments, plain_text_path)
         if options["translation_target"]:
             write_translation_text(segments, translated_text_path)
+
         write_timecoded_script(segments, timecoded_path, options["fps"], start_tc_frames)
         write_srt(segments, srt_path, options["bilingual_subtitles"])
         write_vtt(segments, vtt_path, options["bilingual_subtitles"])
@@ -547,6 +617,7 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
             "translation_target": options["translation_target"] or "없음",
             "fps": options["fps"],
             "start_tc": options["start_tc"],
+            "used_cookies": bool(options.get("cookies_path")),
             "preview": "\n\n".join(preview_lines),
             "files": [
                 {
@@ -557,11 +628,20 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
             ],
         }
         update_job(job_id, status="done", progress=100, step="완료", result=result)
+
     except Exception as exc:
         update_job(job_id, status="error", progress=100, step="실패", error=str(exc))
+
     finally:
         if input_path.exists():
             input_path.unlink(missing_ok=True)
+
+        cookies_path_str = options.get("cookies_path", "")
+        if cookies_path_str:
+            try:
+                Path(cookies_path_str).unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def is_api_request() -> bool:
@@ -579,7 +659,9 @@ def handle_file_too_large(error):
 @app.errorhandler(HTTPException)
 def handle_http_exception(error):
     if is_api_request():
-        return jsonify({"ok": False, "error": error.description or "요청 처리 중 오류가 발생했습니다."}), error.code
+        return jsonify(
+            {"ok": False, "error": error.description or "요청 처리 중 오류가 발생했습니다."},
+        ), error.code
     return error
 
 
@@ -600,6 +682,7 @@ def create_job():
     source_mode = (request.form.get("source_mode") or "upload").strip()
     youtube_url = (request.form.get("youtube_url") or "").strip()
     uploaded = request.files.get("video")
+    uploaded_cookies = request.files.get("cookies_file")
 
     if source_mode not in {"upload", "youtube"}:
         return jsonify({"ok": False, "error": "입력 방식이 올바르지 않습니다."}), 400
@@ -619,6 +702,8 @@ def create_job():
     create_job_record(job_id, original_name, source_mode)
 
     input_path = UPLOAD_DIR / f"{job_id}_input"
+    cookies_path: Optional[Path] = None
+
     if source_mode == "upload":
         suffix = Path(original_name).suffix or ".bin"
         input_path = input_path.with_suffix(suffix)
@@ -627,8 +712,22 @@ def create_job():
         input_path = input_path.with_suffix(".txt")
         input_path.write_text(youtube_url, encoding="utf-8")
 
+        if uploaded_cookies and uploaded_cookies.filename:
+            cookie_name = secure_filename(uploaded_cookies.filename) or "cookies.txt"
+            if not cookie_name.lower().endswith(".txt"):
+                input_path.unlink(missing_ok=True)
+                with job_lock:
+                    jobs.pop(job_id, None)
+                return jsonify({"ok": False, "error": "cookies 파일은 .txt 형식이어야 합니다."}), 400
+
+            cookies_path = UPLOAD_DIR / f"{job_id}_cookies.txt"
+            uploaded_cookies.save(cookies_path)
+
     try:
-        source_language = SOURCE_LANGUAGE_OPTIONS.get((request.form.get("source_language") or "auto").strip(), None)
+        source_language = SOURCE_LANGUAGE_OPTIONS.get(
+            (request.form.get("source_language") or "auto").strip(),
+            None,
+        )
         translation_target_raw = (request.form.get("translation_target") or "none").strip()
         translation_target = ALLOWED_TRANSLATION_TARGETS.get(translation_target_raw)
         enable_diarization = parse_bool(request.form.get("enable_diarization"))
@@ -638,6 +737,8 @@ def create_job():
         parse_start_tc(start_tc, fps)
     except Exception as exc:
         input_path.unlink(missing_ok=True)
+        if cookies_path:
+            cookies_path.unlink(missing_ok=True)
         with job_lock:
             jobs.pop(job_id, None)
         return jsonify({"ok": False, "error": str(exc)}), 400
@@ -645,6 +746,7 @@ def create_job():
     options = {
         "source_mode": source_mode,
         "youtube_url": youtube_url,
+        "cookies_path": str(cookies_path) if cookies_path else "",
         "source_language": source_language,
         "translation_target": translation_target,
         "enable_diarization": enable_diarization,
@@ -652,6 +754,7 @@ def create_job():
         "fps": fps,
         "start_tc": start_tc,
     }
+
     executor.submit(process_job, job_id, input_path, options)
     return jsonify({"ok": True, "job_id": job_id})
 
