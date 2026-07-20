@@ -29,7 +29,7 @@
         <strong>배포 메모</strong>
         <ul>
           <li>유튜브는 공개 영상 링크만 권장</li>
-          <li>연령 제한/지역 제한 영상은 실패할 수 있음</li>
+          <li>연령 제한/지역 제한/봇 차단 영상은 cookies.txt가 필요할 수 있음</li>
           <li>화자 분리는 HF_TOKEN 환경변수 필요</li>
         </ul>
       </div>
@@ -37,7 +37,7 @@
 
     <section class="workspace">
       <div class="card form-card">
-        <form id="uploadForm">
+        <form id="uploadForm" enctype="multipart/form-data">
           <div class="source-switch" role="radiogroup" aria-label="입력 방식">
             <label class="source-option active">
               <input type="radio" name="source_mode" value="upload" checked>
@@ -64,9 +64,31 @@
           <div id="youtubePanel" class="source-panel hidden-panel">
             <label>
               <span>유튜브 링크</span>
-              <input type="text" id="youtubeUrl" name="youtube_url" placeholder="https://www.youtube.com/watch?v=... 또는 https://youtu.be/...">
+              <input
+                type="text"
+                id="youtubeUrl"
+                name="youtube_url"
+                placeholder="https://www.youtube.com/watch?v=... 또는 https://youtu.be/..."
+              >
             </label>
-            <div class="hint-text">공개 영상 링크를 넣으면 서버에서 오디오를 받아 자막을 추출합니다.</div>
+
+            <label style="margin-top: 14px;">
+              <span>cookies.txt 업로드 (선택)</span>
+              <input
+                type="file"
+                id="cookiesFile"
+                name="cookies_file"
+                accept=".txt,text/plain"
+              >
+            </label>
+
+            <div id="selectedCookies" class="selected-file">선택된 cookies.txt 없음</div>
+
+            <div class="hint-text">
+              공개 영상은 쿠키 없이도 시도할 수 있습니다.<br>
+              <b>“Sign in to confirm you’re not a bot”</b> 오류가 나는 경우,
+              브라우저에서 내보낸 <b>cookies.txt</b>를 함께 업로드해 보세요.
+            </div>
           </div>
 
           <div class="grid two">
