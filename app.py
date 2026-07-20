@@ -12,7 +12,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from deep_translator import GoogleTranslator
 from flask import Flask, jsonify, render_template, request, send_file
 from faster_whisper import WhisperModel
+from werkzeug.exceptions import HTTPException
 from werkzeug.utils import secure_filename
+from werkzeug.exceptions import RequestEntityTooLarge
 
 APP_TITLE = "Subtitle Extractor Pro"
 BASE_DIR = Path(__file__).resolve().parent
@@ -501,6 +503,32 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
     finally:
         if input_path.exists():
             input_path.unlink(missing_ok=True)
+
+
+def is_api_request() -> bool:
+    return request.path.startswith("/api/")
+
+
+@app.errorhandler(RequestEntityTooLarge)
+def handle_file_too_large(error):
+    message = f"업로드 파일이 너무 큽니다. 현재 최대 업로드 크기는 {MAX_CONTENT_LENGTH_MB}MB 입니다."
+    if is_api_request():
+        return jsonify({"ok": False, "error": message}), 413
+    return message, 413
+
+
+@app.errorhandler(HTTPException)
+def handle_http_exception(error):
+    if is_api_request():
+        return jsonify({"ok": False, "error": error.description or "요청 처리 중 오류가 발생했습니다."}), error.code
+    return error
+
+
+@app.errorhandler(Exception)
+def handle_unexpected_exception(error):
+    if is_api_request():
+        return jsonify({"ok": False, "error": f"서버 내부 오류: {str(error)}"}), 500
+    raise error
 
 
 @app.route("/")

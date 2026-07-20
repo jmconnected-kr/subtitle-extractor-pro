@@ -18,6 +18,25 @@ const metaTc = document.getElementById('metaTc');
 
 let pollTimer = null;
 
+async function safeJsonFetch(url, options = {}) {
+  const res = await fetch(url, options);
+  const raw = await res.text();
+  let data = null;
+
+  try {
+    data = raw ? JSON.parse(raw) : {};
+  } catch (err) {
+    const snippet = raw.slice(0, 180).replace(/\s+/g, ' ').trim();
+    throw new Error(`서버가 JSON 대신 다른 응답을 반환했습니다. 보통 500/502/413 오류일 수 있습니다. 응답 코드: ${res.status}. 미리보기: ${snippet || 'empty response'}`);
+  }
+
+  if (!res.ok || data?.ok === false) {
+    throw new Error(data?.error || `요청 실패 (HTTP ${res.status})`);
+  }
+
+  return data;
+}
+
 function setFile(file) {
   const dt = new DataTransfer();
   dt.items.add(file);
@@ -67,9 +86,7 @@ function renderResult(result) {
 async function pollJob(jobId) {
   if (pollTimer) clearTimeout(pollTimer);
   try {
-    const res = await fetch(`/api/jobs/${jobId}`);
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error || '상태 조회 실패');
+    const data = await safeJsonFetch(`/api/jobs/${jobId}`);
     const job = data.job;
     setStatus(job.status === 'queued' ? 'processing' : job.status, job.step || '', job.progress || 0);
 
@@ -136,12 +153,10 @@ form.addEventListener('submit', async (event) => {
   formData.set('video', file);
 
   try {
-    const res = await fetch('/api/jobs', {
+    const data = await safeJsonFetch('/api/jobs', {
       method: 'POST',
       body: formData,
     });
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error || '작업 생성 실패');
     setStatus('processing', '서버에서 작업 큐에 등록됨', 10);
     pollJob(data.job_id);
   } catch (error) {
