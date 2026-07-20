@@ -43,6 +43,7 @@ ALLOWED_TRANSLATION_TARGETS = {
     "fr": "fr",
     "de": "de",
 }
+
 SOURCE_LANGUAGE_OPTIONS = {
     "": None,
     "auto": None,
@@ -58,6 +59,7 @@ app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH_MB * 1024 * 1024
 executor = ThreadPoolExecutor(max_workers=MAX_WORKERS)
 jobs: Dict[str, Dict[str, Any]] = {}
 job_lock = threading.Lock()
+
 _whisper_model: Optional[WhisperModel] = None
 _diarization_pipeline = None
 _diarization_lock = threading.Lock()
@@ -65,38 +67,6 @@ _diarization_lock = threading.Lock()
 
 class ProcessingError(Exception):
     pass
-
-
-def get_whisper_model() -> WhisperModel:
-    global _whisper_model
-    if _whisper_model is None:
-        _whisper_model = WhisperModel(MODEL_NAME, device=DEVICE, compute_type=COMPUTE_TYPE)
-    return _whisper_model
-
-
-def get_diarization_pipeline():
-    global _diarization_pipeline
-    if _diarization_pipeline is not None:
-        return _diarization_pipeline
-
-    if not HF_TOKEN:
-        raise ProcessingError(
-            "화자 분리를 사용하려면 서버 환경변수 HF_TOKEN(Hugging Face access token)이 필요합니다."
-        )
-
-    with _diarization_lock:
-        if _diarization_pipeline is not None:
-            return _diarization_pipeline
-        try:
-            from pyannote.audio import Pipeline
-        except Exception as exc:
-            raise ProcessingError(f"pyannote.audio 로드 실패: {exc}") from exc
-
-        _diarization_pipeline = Pipeline.from_pretrained(
-            "pyannote/speaker-diarization-3.1",
-            use_auth_token=HF_TOKEN,
-        )
-        return _diarization_pipeline
 
 
 def update_job(job_id: str, **kwargs: Any) -> None:
@@ -125,39 +95,71 @@ def get_job(job_id: str) -> Optional[Dict[str, Any]]:
         return dict(job) if job else None
 
 
+def get_whisper_model() -> WhisperModel:
+    global _whisper_model
+    if _whisper_model is None:
+        _whisper_model = WhisperModel(MODEL_NAME, device=DEVICE, compute_type=COMPUTE_TYPE)
+    return _whisper_model
+
+
+def get_diarization_pipeline():
+    global _diarization_pipeline
+    if _diarization_pipeline is not None:
+        return _diarization_pipeline
+
+    if not HF_TOKEN:
+        raise ProcessingError(
+            "화자 분리를 사용하려면 서버 환경변수 HF_TOKEN(Hugging Face access token)이 필요합니다."
+        )
+
+    with _diarization_lock:
+        if _diarization_pipeline is not None:
+            return _diarization_pipeline
+
+        try:
+            from pyannote.audio import Pipeline
+        except Exception as exc:
+            raise ProcessingError(f"pyannote.audio 로드 실패: {exc}") from exc
+
+        _diarization_pipeline = Pipeline.from_pretrained(
+            "pyannote/speaker-diarization-3.1",
+            use_auth_token=HF_TOKEN,
+        )
+        return _diarization_pipeline
+
+
 def ensure_ffmpeg() -> None:
     if shutil.which("ffmpeg") is None:
         raise ProcessingError("ffmpeg가 설치되어 있지 않습니다.")
 
 
-def extract_audio(input_path: Path, output_wav: Path) -> None:
-    ensure_ffmpeg()
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        str(input_path),
-        "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-c:a",
-        "pcm_s16le",
-        str(output_wav),
-    ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        raise ProcessingError(f"오디오 추출 실패: {result.stderr[:800]}")
-
-
 def ensure_yt_dlp() -> None:
     cmd = [sys.executable, "-m", "yt_dlp", "--version"]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, errors="ignore")
     if result.returncode != 0:
         raise ProcessingError(
             "yt-dlp가 설치되어 있지 않습니다. requirements.txt에 yt-dlp를 추가하고 재배포하세요."
         )
+
+
+def detect_js_runtime_args() -> List[str]:
+    """
+    yt-dlp YouTube 추출용 JS runtime을 자동 감지합니다.
+    우선순위: deno -> node -> quickjs(qjs/quickjs)
+    """
+    if shutil.which("deno"):
+        return []
+
+    if shutil.which("node"):
+        return ["--js-runtimes", "node"]
+
+    if shutil.which("qjs") or shutil.which("quickjs"):
+        return ["--js-runtimes", "quickjs"]
+
+    raise ProcessingError(
+        "유튜브 다운로드용 JavaScript runtime이 없습니다. "
+        "Dockerfile에 Deno 설치 후 재배포하세요."
+    )
 
 
 def validate_youtube_url(url: str) -> bool:
@@ -166,56 +168,8 @@ def validate_youtube_url(url: str) -> bool:
         lowered.startswith("https://www.youtube.com/")
         or lowered.startswith("https://youtube.com/")
         or lowered.startswith("https://youtu.be/")
+        or lowered.startswith("https://m.youtube.com/")
     )
-
-
-def download_youtube_media(
-    youtube_url: str,
-    job_dir: Path,
-    cookies_path: Optional[Path] = None,
-) -> Tuple[Path, str]:
-    ensure_yt_dlp()
-    output_template = job_dir / "youtube_source.%(ext)s"
-
-    cmd = [
-        sys.executable,
-        "-m",
-        "yt_dlp",
-        "--no-playlist",
-        "--js-runtimes",
-        "node",
-        "-f",
-        YTDLP_FORMAT,
-        "--restrict-filenames",
-        "-o",
-        str(output_template),
-    ]
-
-    if cookies_path and cookies_path.exists():
-        cmd.extend(["--cookies", str(cookies_path)])
-    elif YTDLP_COOKIES_PATH:
-        cmd.extend(["--cookies", YTDLP_COOKIES_PATH])
-
-    cmd.append(youtube_url)
-
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        stderr = (result.stderr or result.stdout or "")[:1500]
-        raise ProcessingError(
-            "유튜브 다운로드 실패. 연령 제한/지역 제한/봇 차단 영상일 수 있습니다. "
-            "필요하면 cookies.txt를 함께 업로드해 보세요. "
-            f"상세: {stderr}"
-        )
-
-    candidates = [
-        p for p in job_dir.glob("youtube_source.*")
-        if p.is_file() and p.suffix not in {".part", ".ytdl"}
-    ]
-    if not candidates:
-        raise ProcessingError("유튜브 다운로드 결과 파일을 찾지 못했습니다.")
-
-    media_path = max(candidates, key=lambda p: p.stat().st_size)
-    return media_path, media_path.name
 
 
 def parse_bool(value: Any) -> bool:
@@ -280,6 +234,114 @@ def seconds_to_tc(seconds: float, fps: float, start_tc_frames: int) -> str:
     return frames_to_tc(absolute_frames, fps)
 
 
+def extract_audio(input_path: Path, output_wav: Path) -> None:
+    ensure_ffmpeg()
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(input_path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-c:a",
+        "pcm_s16le",
+        str(output_wav),
+    ]
+    result = subprocess.run(cmd, capture_output=True, text=True, errors="ignore")
+    if result.returncode != 0:
+        raise ProcessingError(f"오디오 추출 실패: {(result.stderr or result.stdout)[:800]}")
+
+
+def download_youtube_media(
+    youtube_url: str,
+    job_dir: Path,
+    cookies_path: Optional[Path] = None,
+) -> Tuple[Path, str]:
+    ensure_yt_dlp()
+
+    output_template = job_dir / "youtube_source.%(ext)s"
+    runtime_args = detect_js_runtime_args()
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--no-playlist",
+        "-f",
+        YTDLP_FORMAT,
+        "--restrict-filenames",
+        "-o",
+        str(output_template),
+    ]
+
+    if runtime_args:
+        cmd.extend(runtime_args)
+
+    if cookies_path and cookies_path.exists():
+        cmd.extend(["--cookies", str(cookies_path)])
+    elif YTDLP_COOKIES_PATH:
+        env_cookie_path = Path(YTDLP_COOKIES_PATH)
+        if env_cookie_path.exists():
+            cmd.extend(["--cookies", str(env_cookie_path)])
+
+    cmd.append(youtube_url)
+
+    result = subprocess.run(cmd, capture_output=True, text=True, errors="ignore")
+
+    if result.returncode != 0:
+        stderr = (result.stderr or result.stdout or "")[:2000]
+        raise ProcessingError(
+            "유튜브 다운로드 실패. 연령 제한/지역 제한/봇 차단 영상일 수 있습니다. "
+            "필요하면 cookies.txt를 함께 업로드해 보세요. "
+            f"상세 오류: {stderr}"
+        )
+
+    candidates = [
+        p for p in job_dir.glob("youtube_source.*")
+        if p.is_file() and p.suffix not in {".part", ".ytdl"}
+    ]
+
+    if not candidates:
+        raise ProcessingError("유튜브 다운로드 결과 파일을 찾지 못했습니다.")
+
+    media_path = max(candidates, key=lambda p: p.stat().st_size)
+    return media_path, media_path.name
+
+
+def normalize_word_timestamps(segment: Any) -> List[Dict[str, Any]]:
+    words = []
+    for word in getattr(segment, "words", []) or []:
+        words.append(
+            {
+                "start": round(float(getattr(word, "start", 0.0) or 0.0), 3),
+                "end": round(float(getattr(word, "end", 0.0) or 0.0), 3),
+                "word": str(getattr(word, "word", "")).strip(),
+                "probability": round(float(getattr(word, "probability", 0.0) or 0.0), 4),
+            }
+        )
+    return words
+
+
+def build_segment_dicts(segments_iter: Any) -> List[Dict[str, Any]]:
+    segments: List[Dict[str, Any]] = []
+    for idx, segment in enumerate(segments_iter, start=1):
+        segments.append(
+            {
+                "index": idx,
+                "start": round(float(segment.start), 3),
+                "end": round(float(segment.end), 3),
+                "text": str(segment.text).strip(),
+                "speaker": "SPK_01",
+                "translation": "",
+                "words": normalize_word_timestamps(segment),
+            }
+        )
+    return segments
+
+
 def assign_speakers_to_segments(segments: List[Dict[str, Any]], audio_path: Path) -> None:
     pipeline = get_diarization_pipeline()
     diarization = pipeline(str(audio_path))
@@ -319,37 +381,6 @@ def translate_segments(segments: List[Dict[str, Any]], target_language: str) -> 
             seg["translation"] = translator.translate(text) or ""
         except Exception:
             seg["translation"] = ""
-
-
-def normalize_word_timestamps(segment: Any) -> List[Dict[str, Any]]:
-    words = []
-    for word in getattr(segment, "words", []) or []:
-        words.append(
-            {
-                "start": round(float(getattr(word, "start", 0.0) or 0.0), 3),
-                "end": round(float(getattr(word, "end", 0.0) or 0.0), 3),
-                "word": str(getattr(word, "word", "")).strip(),
-                "probability": round(float(getattr(word, "probability", 0.0) or 0.0), 4),
-            }
-        )
-    return words
-
-
-def build_segment_dicts(segments_iter: Any) -> List[Dict[str, Any]]:
-    segments: List[Dict[str, Any]] = []
-    for idx, segment in enumerate(segments_iter, start=1):
-        segments.append(
-            {
-                "index": idx,
-                "start": round(float(segment.start), 3),
-                "end": round(float(segment.end), 3),
-                "text": str(segment.text).strip(),
-                "speaker": "SPK_01",
-                "translation": "",
-                "words": normalize_word_timestamps(segment),
-            }
-        )
-    return segments
 
 
 def subtitle_line(seg: Dict[str, Any], bilingual: bool) -> str:
@@ -519,8 +550,13 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
             update_job(job_id, status="processing", progress=10, step="유튜브 오디오 다운로드 중")
 
             cookies_path = Path(options["cookies_path"]) if options.get("cookies_path") else None
+            youtube_url = options["youtube_url"]
+
+            if not youtube_url and input_path.exists():
+                youtube_url = input_path.read_text(encoding="utf-8").strip()
+
             media_path, downloaded_name = download_youtube_media(
-                options["youtube_url"],
+                youtube_url,
                 job_dir,
                 cookies_path=cookies_path,
             )
@@ -569,6 +605,7 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
         archive_path = job_dir / "deliverables.zip"
 
         write_plain_text(segments, plain_text_path)
+
         if options["translation_target"]:
             write_translation_text(segments, translated_text_path)
 
@@ -605,10 +642,13 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
             {"label": "CSV", "filename": csv_path.name},
             {"label": "JSON(단어 타임스탬프)", "filename": json_path.name},
         ]
+
         if options["translation_target"]:
             files.insert(2, {"label": "번역 TXT", "filename": translated_text_path.name})
 
-        original_name = get_job(job_id).get("original_name", "") if get_job(job_id) else ""
+        current_job = get_job(job_id) or {}
+        original_name = current_job.get("original_name", "")
+
         result = {
             "original_name": original_name,
             "detected_language": detected_language or "auto",
@@ -627,14 +667,18 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
                 for item in files
             ],
         }
+
         update_job(job_id, status="done", progress=100, step="완료", result=result)
 
     except Exception as exc:
         update_job(job_id, status="error", progress=100, step="실패", error=str(exc))
 
     finally:
-        if input_path.exists():
-            input_path.unlink(missing_ok=True)
+        try:
+            if input_path.exists():
+                input_path.unlink(missing_ok=True)
+        except Exception:
+            pass
 
         cookies_path_str = options.get("cookies_path", "")
         if cookies_path_str:
@@ -660,7 +704,7 @@ def handle_file_too_large(error):
 def handle_http_exception(error):
     if is_api_request():
         return jsonify(
-            {"ok": False, "error": error.description or "요청 처리 중 오류가 발생했습니다."},
+            {"ok": False, "error": error.description or "요청 처리 중 오류가 발생했습니다."}
         ), error.code
     return error
 
@@ -704,43 +748,53 @@ def create_job():
     input_path = UPLOAD_DIR / f"{job_id}_input"
     cookies_path: Optional[Path] = None
 
-    if source_mode == "upload":
-        suffix = Path(original_name).suffix or ".bin"
-        input_path = input_path.with_suffix(suffix)
-        uploaded.save(input_path)
-    else:
-        input_path = input_path.with_suffix(".txt")
-        input_path.write_text(youtube_url, encoding="utf-8")
-
-        if uploaded_cookies and uploaded_cookies.filename:
-            cookie_name = secure_filename(uploaded_cookies.filename) or "cookies.txt"
-            if not cookie_name.lower().endswith(".txt"):
-                input_path.unlink(missing_ok=True)
-                with job_lock:
-                    jobs.pop(job_id, None)
-                return jsonify({"ok": False, "error": "cookies 파일은 .txt 형식이어야 합니다."}), 400
-
-            cookies_path = UPLOAD_DIR / f"{job_id}_cookies.txt"
-            uploaded_cookies.save(cookies_path)
-
     try:
+        if source_mode == "upload":
+            suffix = Path(original_name).suffix or ".bin"
+            input_path = input_path.with_suffix(suffix)
+            uploaded.save(input_path)
+        else:
+            input_path = input_path.with_suffix(".txt")
+            input_path.write_text(youtube_url, encoding="utf-8")
+
+            if uploaded_cookies and uploaded_cookies.filename:
+                cookie_name = secure_filename(uploaded_cookies.filename) or "cookies.txt"
+                if not cookie_name.lower().endswith(".txt"):
+                    raise ProcessingError("cookies 파일은 .txt 형식이어야 합니다.")
+
+                cookies_path = UPLOAD_DIR / f"{job_id}_cookies.txt"
+                uploaded_cookies.save(cookies_path)
+
         source_language = SOURCE_LANGUAGE_OPTIONS.get(
             (request.form.get("source_language") or "auto").strip(),
             None,
         )
         translation_target_raw = (request.form.get("translation_target") or "none").strip()
+        if translation_target_raw not in ALLOWED_TRANSLATION_TARGETS:
+            raise ProcessingError("지원하지 않는 번역 언어입니다.")
+
         translation_target = ALLOWED_TRANSLATION_TARGETS.get(translation_target_raw)
         enable_diarization = parse_bool(request.form.get("enable_diarization"))
         bilingual_subtitles = parse_bool(request.form.get("bilingual_subtitles"))
         fps = parse_fps(request.form.get("fps") or "30")
         start_tc = (request.form.get("start_tc") or "00:00:00:00").strip()
         parse_start_tc(start_tc, fps)
+
     except Exception as exc:
-        input_path.unlink(missing_ok=True)
+        try:
+            input_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+
         if cookies_path:
-            cookies_path.unlink(missing_ok=True)
+            try:
+                cookies_path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
         with job_lock:
             jobs.pop(job_id, None)
+
         return jsonify({"ok": False, "error": str(exc)}), 400
 
     options = {
@@ -772,7 +826,7 @@ def download_file(job_id: str, filename: str):
     target = OUTPUT_DIR / job_id / secure_filename(filename)
     if not target.exists():
         return jsonify({"ok": False, "error": "파일을 찾을 수 없습니다."}), 404
-    return send_file(target, as_attachment=True)
+    return send_file(target, as_attachment=True, download_name=target.name)
 
 
 @app.get("/healthz")
