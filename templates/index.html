@@ -16,21 +16,21 @@
         <span class="eyebrow">실배포용 버전</span>
         <h1>{{ title }}</h1>
         <p>
-          드래그앤드롭 업로드, Whisper 전사, 번역, 화자 분리, 단어 타임스탬프, SMPTE 스타일 TC 스크립트까지
-          한 번에 처리하는 웹앱입니다.
+          파일 업로드와 유튜브 링크 입력을 모두 지원합니다. Whisper 전사, 번역, 화자 분리, 단어 타임스탬프,
+          SMPTE 스타일 TC 스크립트까지 한 번에 처리하는 웹앱입니다.
         </p>
         <div class="badges">
           <span>Whisper: {{ model_name }}</span>
+          <span>Input: Upload · YouTube URL</span>
           <span>Output: SRT · VTT · CSV · JSON</span>
-          <span>TC Script Ready</span>
         </div>
       </div>
       <div class="hero-note">
         <strong>배포 메모</strong>
         <ul>
-          <li>기본 전사/번역은 즉시 사용 가능</li>
+          <li>유튜브는 공개 영상 링크만 권장</li>
+          <li>연령 제한/지역 제한 영상은 실패할 수 있음</li>
           <li>화자 분리는 HF_TOKEN 환경변수 필요</li>
-          <li>타임코드는 FPS + 시작 TC 기준으로 생성</li>
         </ul>
       </div>
     </section>
@@ -38,14 +38,35 @@
     <section class="workspace">
       <div class="card form-card">
         <form id="uploadForm">
-          <div id="dropzone" class="dropzone" tabindex="0">
-            <input type="file" id="videoInput" name="video" accept="video/*,audio/*" hidden>
-            <div class="drop-inner">
-              <div class="drop-icon">⬆</div>
-              <div class="drop-title">파일을 여기로 드래그하거나 클릭해서 업로드</div>
-              <div class="drop-sub">MP4, MOV, MKV, AVI, MP3, WAV 등</div>
-              <div id="selectedFile" class="selected-file">선택된 파일 없음</div>
+          <div class="source-switch" role="radiogroup" aria-label="입력 방식">
+            <label class="source-option active">
+              <input type="radio" name="source_mode" value="upload" checked>
+              <span>파일 업로드</span>
+            </label>
+            <label class="source-option">
+              <input type="radio" name="source_mode" value="youtube">
+              <span>유튜브 링크</span>
+            </label>
+          </div>
+
+          <div id="uploadPanel" class="source-panel">
+            <div id="dropzone" class="dropzone" tabindex="0">
+              <input type="file" id="videoInput" name="video" accept="video/*,audio/*" hidden>
+              <div class="drop-inner">
+                <div class="drop-icon">⬆</div>
+                <div class="drop-title">파일을 여기로 드래그하거나 클릭해서 업로드</div>
+                <div class="drop-sub">MP4, MOV, MKV, AVI, MP3, WAV 등</div>
+                <div id="selectedFile" class="selected-file">선택된 파일 없음</div>
+              </div>
             </div>
+          </div>
+
+          <div id="youtubePanel" class="source-panel hidden-panel">
+            <label>
+              <span>유튜브 링크</span>
+              <input type="text" id="youtubeUrl" name="youtube_url" placeholder="https://www.youtube.com/watch?v=... 또는 https://youtu.be/...">
+            </label>
+            <div class="hint-text">공개 영상 링크를 넣으면 서버에서 오디오를 받아 자막을 추출합니다.</div>
           </div>
 
           <div class="grid two">
@@ -108,11 +129,12 @@
           <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
           <div id="progressText" class="progress-text">0%</div>
         </div>
-        <div id="statusStep" class="status-step">업로드 후 작업이 시작됩니다.</div>
+        <div id="statusStep" class="status-step">업로드 또는 유튜브 링크 입력 후 작업이 시작됩니다.</div>
         <div id="errorBox" class="error-box hidden"></div>
 
         <div id="resultBox" class="result-box hidden">
           <div class="meta-grid">
+            <div><span>입력 방식</span><strong id="metaSource">-</strong></div>
             <div><span>감지 언어</span><strong id="metaLanguage">-</strong></div>
             <div><span>번역</span><strong id="metaTranslation">-</strong></div>
             <div><span>FPS</span><strong id="metaFps">-</strong></div>

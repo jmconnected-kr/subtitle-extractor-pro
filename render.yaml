@@ -3,23 +3,27 @@ services:
     name: subtitle-extractor-pro
     runtime: docker
     dockerfilePath: ./Dockerfile
-    plan: starter
+    plan: standard
     autoDeploy: true
     healthCheckPath: /healthz
     envVars:
       - key: WHISPER_MODEL
-        value: small
+        value: base
       - key: WHISPER_DEVICE
         value: cpu
       - key: WHISPER_COMPUTE_TYPE
         value: int8
       - key: MAX_WORKERS
-        value: 2
+        value: 1
       - key: MAX_CONTENT_LENGTH_MB
-        value: 2048
+        value: 1024
       - key: GUNICORN_THREADS
         value: 8
       - key: GUNICORN_TIMEOUT
         value: 1800
+      - key: YTDLP_FORMAT
+        value: bestaudio/best
+      - key: YTDLP_COOKIES_PATH
+        sync: false
       - key: HF_TOKEN
         sync: false

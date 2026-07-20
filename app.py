@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -12,20 +13,21 @@ from typing import Any, Dict, List, Optional, Tuple
 from deep_translator import GoogleTranslator
 from flask import Flask, jsonify, render_template, request, send_file
 from faster_whisper import WhisperModel
-from werkzeug.exceptions import HTTPException
+from werkzeug.exceptions import HTTPException, RequestEntityTooLarge
 from werkzeug.utils import secure_filename
-from werkzeug.exceptions import RequestEntityTooLarge
 
 APP_TITLE = "Subtitle Extractor Pro"
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR", "/tmp/subtitle_extractor_pro/uploads"))
 OUTPUT_DIR = Path(os.environ.get("OUTPUT_DIR", "/tmp/subtitle_extractor_pro/outputs"))
-MODEL_NAME = os.environ.get("WHISPER_MODEL", "small")
+MODEL_NAME = os.environ.get("WHISPER_MODEL", "base")
 DEVICE = os.environ.get("WHISPER_DEVICE", "cpu")
 COMPUTE_TYPE = os.environ.get("WHISPER_COMPUTE_TYPE", "int8")
-MAX_CONTENT_LENGTH_MB = int(os.environ.get("MAX_CONTENT_LENGTH_MB", "2048"))
-MAX_WORKERS = int(os.environ.get("MAX_WORKERS", "2"))
+MAX_CONTENT_LENGTH_MB = int(os.environ.get("MAX_CONTENT_LENGTH_MB", "1024"))
+MAX_WORKERS = int(os.environ.get("MAX_WORKERS", "1"))
 HF_TOKEN = os.environ.get("HF_TOKEN", "").strip()
+YTDLP_COOKIES_PATH = os.environ.get("YTDLP_COOKIES_PATH", "").strip()
+YTDLP_FORMAT = os.environ.get("YTDLP_FORMAT", "bestaudio/best")
 
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -41,7 +43,6 @@ ALLOWED_TRANSLATION_TARGETS = {
     "fr": "fr",
     "de": "de",
 }
-
 SOURCE_LANGUAGE_OPTIONS = {"": None, "auto": None, "ko": "ko", "en": "en", "ja": "ja", "zh": "zh"}
 
 app = Flask(__name__)
@@ -89,7 +90,7 @@ def update_job(job_id: str, **kwargs: Any) -> None:
             jobs[job_id].update(kwargs)
 
 
-def create_job_record(job_id: str, original_name: str) -> None:
+def create_job_record(job_id: str, original_name: str, source_mode: str) -> None:
     with job_lock:
         jobs[job_id] = {
             "id": job_id,
@@ -98,6 +99,7 @@ def create_job_record(job_id: str, original_name: str) -> None:
             "step": "업로드 대기",
             "error": None,
             "original_name": original_name,
+            "source_mode": source_mode,
             "result": None,
         }
 
@@ -132,6 +134,55 @@ def extract_audio(input_path: Path, output_wav: Path) -> None:
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         raise ProcessingError(f"오디오 추출 실패: {result.stderr[:800]}")
+
+
+def ensure_yt_dlp() -> None:
+    cmd = [sys.executable, "-m", "yt_dlp", "--version"]
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise ProcessingError("yt-dlp가 설치되어 있지 않습니다. requirements.txt에 yt-dlp를 추가하고 재배포하세요.")
+
+
+def validate_youtube_url(url: str) -> bool:
+    lowered = (url or "").strip().lower()
+    return lowered.startswith("https://www.youtube.com/") or lowered.startswith("https://youtube.com/") or lowered.startswith("https://youtu.be/")
+
+
+def download_youtube_media(youtube_url: str, job_dir: Path) -> Tuple[Path, str]:
+    ensure_yt_dlp()
+    output_template = job_dir / "youtube_source.%(ext)s"
+    cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--no-playlist",
+        "-f",
+        YTDLP_FORMAT,
+        "--restrict-filenames",
+        "-o",
+        str(output_template),
+    ]
+    if YTDLP_COOKIES_PATH:
+        cmd.extend(["--cookies", YTDLP_COOKIES_PATH])
+    cmd.append(youtube_url)
+
+    result = subprocess.run(cmd, capture_output=True, text=True)
+    if result.returncode != 0:
+        stderr = (result.stderr or result.stdout or "")[:1200]
+        raise ProcessingError(
+            "유튜브 다운로드 실패. 연령 제한/지역 제한/봇 차단 영상일 수 있습니다. "
+            f"상세: {stderr}"
+        )
+
+    candidates = [
+        p for p in job_dir.glob("youtube_source.*")
+        if p.is_file() and p.suffix not in {".part", ".ytdl"}
+    ]
+    if not candidates:
+        raise ProcessingError("유튜브 다운로드 결과 파일을 찾지 못했습니다.")
+
+    media_path = max(candidates, key=lambda p: p.stat().st_size)
+    return media_path, media_path.name
 
 
 def parse_bool(value: Any) -> bool:
@@ -400,11 +451,18 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
     job_dir = OUTPUT_DIR / job_id
     job_dir.mkdir(parents=True, exist_ok=True)
     audio_path = job_dir / "audio.wav"
-    try:
-        update_job(job_id, status="processing", progress=8, step="오디오 추출 중")
-        extract_audio(input_path, audio_path)
+    media_path = input_path
 
-        update_job(job_id, progress=28, step="Whisper 전사 중")
+    try:
+        if options["source_mode"] == "youtube":
+            update_job(job_id, status="processing", progress=10, step="유튜브 오디오 다운로드 중")
+            media_path, downloaded_name = download_youtube_media(options["youtube_url"], job_dir)
+            update_job(job_id, original_name=downloaded_name)
+
+        update_job(job_id, status="processing", progress=28, step="오디오 추출 중")
+        extract_audio(media_path, audio_path)
+
+        update_job(job_id, progress=48, step="Whisper 전사 중")
         model = get_whisper_model()
         segments_iter, info = model.transcribe(
             str(audio_path),
@@ -420,17 +478,17 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
             raise ProcessingError("음성을 인식하지 못했습니다.")
 
         if options["enable_diarization"]:
-            update_job(job_id, progress=58, step="화자 분리 중")
+            update_job(job_id, progress=68, step="화자 분리 중")
             assign_speakers_to_segments(segments, audio_path)
         else:
             for seg in segments:
                 seg["speaker"] = ""
 
         if options["translation_target"]:
-            update_job(job_id, progress=74, step="자막 번역 중")
+            update_job(job_id, progress=80, step="자막 번역 중")
             translate_segments(segments, options["translation_target"])
 
-        update_job(job_id, progress=88, step="결과 파일 생성 중")
+        update_job(job_id, progress=90, step="결과 파일 생성 중")
         start_tc_frames = parse_start_tc(options["start_tc"], options["fps"])
         plain_text_path = job_dir / "transcript.txt"
         translated_text_path = job_dir / "translated_transcript.txt"
@@ -484,6 +542,7 @@ def process_job(job_id: str, input_path: Path, options: Dict[str, Any]) -> None:
         result = {
             "original_name": original_name,
             "detected_language": detected_language or "auto",
+            "source_mode": options["source_mode"],
             "speaker_diarization": options["enable_diarization"],
             "translation_target": options["translation_target"] or "없음",
             "fps": options["fps"],
@@ -538,16 +597,35 @@ def index():
 
 @app.post("/api/jobs")
 def create_job():
+    source_mode = (request.form.get("source_mode") or "upload").strip()
+    youtube_url = (request.form.get("youtube_url") or "").strip()
     uploaded = request.files.get("video")
-    if not uploaded or not uploaded.filename:
-        return jsonify({"ok": False, "error": "업로드할 영상 또는 오디오 파일을 선택해 주세요."}), 400
 
-    original_name = secure_filename(uploaded.filename) or f"upload-{uuid.uuid4().hex}.bin"
+    if source_mode not in {"upload", "youtube"}:
+        return jsonify({"ok": False, "error": "입력 방식이 올바르지 않습니다."}), 400
+
+    if source_mode == "upload":
+        if not uploaded or not uploaded.filename:
+            return jsonify({"ok": False, "error": "업로드할 영상 또는 오디오 파일을 선택해 주세요."}), 400
+        original_name = secure_filename(uploaded.filename) or f"upload-{uuid.uuid4().hex}.bin"
+    else:
+        if not youtube_url:
+            return jsonify({"ok": False, "error": "유튜브 링크를 입력해 주세요."}), 400
+        if not validate_youtube_url(youtube_url):
+            return jsonify({"ok": False, "error": "유효한 유튜브 링크 형식이 아닙니다."}), 400
+        original_name = youtube_url
+
     job_id = uuid.uuid4().hex
-    create_job_record(job_id, original_name)
+    create_job_record(job_id, original_name, source_mode)
 
-    input_path = UPLOAD_DIR / f"{job_id}_{original_name}"
-    uploaded.save(input_path)
+    input_path = UPLOAD_DIR / f"{job_id}_input"
+    if source_mode == "upload":
+        suffix = Path(original_name).suffix or ".bin"
+        input_path = input_path.with_suffix(suffix)
+        uploaded.save(input_path)
+    else:
+        input_path = input_path.with_suffix(".txt")
+        input_path.write_text(youtube_url, encoding="utf-8")
 
     try:
         source_language = SOURCE_LANGUAGE_OPTIONS.get((request.form.get("source_language") or "auto").strip(), None)
@@ -565,6 +643,8 @@ def create_job():
         return jsonify({"ok": False, "error": str(exc)}), 400
 
     options = {
+        "source_mode": source_mode,
+        "youtube_url": youtube_url,
         "source_language": source_language,
         "translation_target": translation_target,
         "enable_diarization": enable_diarization,

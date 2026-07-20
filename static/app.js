@@ -1,6 +1,9 @@
 const form = document.getElementById('uploadForm');
 const dropzone = document.getElementById('dropzone');
 const fileInput = document.getElementById('videoInput');
+const youtubeUrl = document.getElementById('youtubeUrl');
+const uploadPanel = document.getElementById('uploadPanel');
+const youtubePanel = document.getElementById('youtubePanel');
 const selectedFile = document.getElementById('selectedFile');
 const submitBtn = document.getElementById('submitBtn');
 const statusBadge = document.getElementById('statusBadge');
@@ -11,6 +14,7 @@ const errorBox = document.getElementById('errorBox');
 const resultBox = document.getElementById('resultBox');
 const previewBox = document.getElementById('previewBox');
 const downloadList = document.getElementById('downloadList');
+const metaSource = document.getElementById('metaSource');
 const metaLanguage = document.getElementById('metaLanguage');
 const metaTranslation = document.getElementById('metaTranslation');
 const metaFps = document.getElementById('metaFps');
@@ -35,6 +39,22 @@ async function safeJsonFetch(url, options = {}) {
   }
 
   return data;
+}
+
+function currentSourceMode() {
+  return form.querySelector('input[name="source_mode"]:checked')?.value || 'upload';
+}
+
+function updateSourceModeUI() {
+  const mode = currentSourceMode();
+  document.querySelectorAll('.source-option').forEach((el) => {
+    const radio = el.querySelector('input[type="radio"]');
+    el.classList.toggle('active', radio?.checked);
+  });
+
+  const isUpload = mode === 'upload';
+  uploadPanel.classList.toggle('hidden-panel', !isUpload);
+  youtubePanel.classList.toggle('hidden-panel', isUpload);
 }
 
 function setFile(file) {
@@ -67,6 +87,7 @@ function showError(message) {
 }
 
 function renderResult(result) {
+  metaSource.textContent = result.source_mode === 'youtube' ? '유튜브 링크' : '파일 업로드';
   metaLanguage.textContent = result.detected_language || '-';
   metaTranslation.textContent = result.translation_target || '-';
   metaFps.textContent = result.fps || '-';
@@ -108,8 +129,11 @@ async function pollJob(jobId) {
   }
 }
 
-dropzone.addEventListener('click', () => fileInput.click());
+dropzone.addEventListener('click', () => {
+  if (currentSourceMode() === 'upload') fileInput.click();
+});
 dropzone.addEventListener('keydown', (event) => {
+  if (currentSourceMode() !== 'upload') return;
   if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault();
     fileInput.click();
@@ -120,6 +144,7 @@ fileInput.addEventListener('change', () => {
 });
 ['dragenter', 'dragover'].forEach((evt) => {
   dropzone.addEventListener(evt, (e) => {
+    if (currentSourceMode() !== 'upload') return;
     e.preventDefault();
     e.stopPropagation();
     dropzone.classList.add('dragover');
@@ -127,30 +152,47 @@ fileInput.addEventListener('change', () => {
 });
 ['dragleave', 'drop'].forEach((evt) => {
   dropzone.addEventListener(evt, (e) => {
+    if (currentSourceMode() !== 'upload') return;
     e.preventDefault();
     e.stopPropagation();
     dropzone.classList.remove('dragover');
   });
 });
 dropzone.addEventListener('drop', (e) => {
+  if (currentSourceMode() !== 'upload') return;
   const file = e.dataTransfer?.files?.[0];
   if (file) setFile(file);
 });
 
+document.querySelectorAll('input[name="source_mode"]').forEach((radio) => {
+  radio.addEventListener('change', updateSourceModeUI);
+});
+updateSourceModeUI();
+
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
   resetMessages();
+
+  const mode = currentSourceMode();
   const file = fileInput.files?.[0];
-  if (!file) {
+  const url = (youtubeUrl.value || '').trim();
+
+  if (mode === 'upload' && !file) {
     showError('영상 또는 오디오 파일을 먼저 선택해 주세요.');
+    return;
+  }
+  if (mode === 'youtube' && !url) {
+    showError('유튜브 링크를 입력해 주세요.');
     return;
   }
 
   submitBtn.disabled = true;
-  setStatus('processing', '업로드 및 작업 생성 중', 5);
+  setStatus('processing', mode === 'youtube' ? '유튜브 링크 작업 생성 중' : '업로드 및 작업 생성 중', 5);
 
   const formData = new FormData(form);
-  formData.set('video', file);
+  if (mode === 'upload' && file) {
+    formData.set('video', file);
+  }
 
   try {
     const data = await safeJsonFetch('/api/jobs', {
@@ -161,7 +203,7 @@ form.addEventListener('submit', async (event) => {
     pollJob(data.job_id);
   } catch (error) {
     submitBtn.disabled = false;
-    setStatus('error', '업로드 실패', 100);
-    showError(error.message || '업로드 중 오류가 발생했습니다.');
+    setStatus('error', '작업 시작 실패', 100);
+    showError(error.message || '작업 시작 중 오류가 발생했습니다.');
   }
 });
