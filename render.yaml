@@ -18,9 +18,9 @@ services:
       - key: MAX_CONTENT_LENGTH_MB
         value: 1024
       - key: GUNICORN_THREADS
-        value: 8
+        value: 2
       - key: GUNICORN_TIMEOUT
-        value: 1800
+        value: 3600
       - key: YTDLP_FORMAT
         value: bestaudio/best
       - key: YTDLP_COOKIES_PATH
